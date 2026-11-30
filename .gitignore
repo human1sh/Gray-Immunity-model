@@ -41,6 +41,7 @@ Thumbs.db
 .vscode/
 .idea/
 
+.pytest_cache/
 # Unrelated project / local drafts
 Cancer Code/
 OLD/

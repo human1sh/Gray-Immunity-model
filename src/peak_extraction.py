@@ -1,91 +1,219 @@
-"""Empirical COVID-19 peak extraction from Our World in Data."""
+"""Empirical COVID-19 wave peak extraction and flank-slope analysis from OWID data."""
 
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+from pathlib import Path
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import seaborn as sns
-import matplotlib.pyplot as plt
-import datetime
-from matplotlib.dates import YearLocator, MonthLocator, DateFormatter
-from scipy.signal import find_peaks
 from scipy import stats
+from scipy.signal import find_peaks
 
-# Reading .csv file and displaying columns and column names
 
-df = pd.read_csv('Cowid-covid-data.csv', parse_dates=True)
-#print(df.head())
-#print(df.columns)
+DEFAULT_OWID_PATH = Path(__file__).resolve().parent.parent / "data" / "Owid-covid-data.csv"
 
-# Averaging cases per week
-df['New_cases_averaged'] = df.new_cases_smoothed.rolling(7).mean() 
 
-# Selecting information relevant to india
-df2 = df[df['location'] == 'Spain']
+@dataclass(frozen=True)
+class WavePeakSummary:
+    """Summary of a single empirical epidemic wave peak and its flank slopes."""
 
-# Creating new database containing all values for selected country
-df2.to_csv('Modified.csv',index=False)
-df2 = pd.read_csv('Modified.csv') 
+    peak_index: int
+    peak_value: float
+    left_index: int
+    right_index: int
+    left_slope: float
+    left_intercept: float
+    right_slope: float
+    right_intercept: float
 
-# Find local peaks according to given conditions
-peaks,_ = find_peaks(df2.New_cases_averaged, distance=80, height=4000)
-A = peaks
-# Plot figure 
-fig, ax=plt.subplots(1, 1, figsize=(12, 5))
-years = YearLocator()   # every year
-months = MonthLocator()  # every month
-#years_fmt = DateFormatter('%m-%Y') #This is a format
-plt.plot(df2.New_cases_averaged)
-plt.scatter(peaks, df2.New_cases_averaged[peaks], color='g')
-ax.xaxis.set_major_locator(months)
-#ax.xaxis.set_major_formatter(years_fmt)
-ax.xaxis.set_minor_locator(months)
-plt.xticks(rotation = 'vertical')
-plt.yticks(np.arange(0, 42000, 4000))
-plt.xticks(np.arange(0, 630, 30))
-plt.grid(linewidth = 0.5)
-plt.show()
 
-# Automating the definition of thresholds via a function
-P = np.zeros(len(A))
-T = np.zeros(len(A))
-W = np.array(df2.New_cases_averaged)
-def get_peak(arr, threshold):           # Function to output the x-location of specified threshold
-    x = np.argsort(np.abs(W - threshold))[0:2]
-    x1, x2 = np.min(x), np.max(x)
-    return x1, x2
-for i in range(len(peaks)):
-    x = np.array(df2.New_cases_averaged[A[i]]) 
-    P[i] = x
-    t = 0.5*x                           # Threshold level specified
-    T[i] = t
-    arr = np.array(df2.New_cases_averaged)
-    x1, x2 = get_peak(W, t)
-    print('\nLeft hand side threshold for peak {a}:'.format(a = i+1),x1)
-    print('Right hand side threshold for peak {a}:'.format(a = i+1),x2)
+def load_country_series(
+    data_path: Path | str = DEFAULT_OWID_PATH,
+    country: str = "Spain",
+    smoothing_window: int = 7,
+) -> pd.DataFrame:
+    """Load and smooth daily new cases for a single country from an OWID CSV."""
+    path = Path(data_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"OWID dataset not found at '{path}'")
 
-plt.figure(figsize = (12, 5))
-plt.plot(df2.New_cases_averaged)
-X1 = [50, 270, 350, 440, 530] # Specified left Threshold of each peak
-X2 = [80, 295, 380, 460, 560] # Specified right Threshold of each peak
+    df = pd.read_csv(path, parse_dates=["date"])
+    country_df = df[df["location"] == country].copy().reset_index(drop=True)
+    if country_df.empty:
+        raise ValueError(f"No rows found for country '{country}' in '{path}'")
 
-for i in range(len(peaks)):
-    x1, x2 =  X1[i], X2[i]
-    plt.plot(np.arange(x1, x2, 1), arr[x1:x2])
-    print("\nThe x-value of the point to the left of peak satisfying threshold condition of peak number {a} is".format(a = i+1), x1)
-    print("The x-value of the point to the right of peak satisfying threshold condition of peak number {a} is".format(a = i+1), x2)    
-    slope_l, intercept_l, _, _, _ = stats.linregress(np.arange(x1, peaks[i], 1), arr[x1:peaks[i]])
-    x_arr = np.arange(x1, peaks[i], 1)
-    y_arr = (slope_l * x_arr) + intercept_l
-    plt.plot(x_arr, y_arr, color='dimgrey', label = '$y_{:.0f}$ = {:.2f}x+{:.2f}'.format(i+1, slope_l,intercept_l))
-    slope_r, intercept_r, _, _, _ = stats.linregress(np.arange(peaks[i], x2, 1), arr[peaks[i]:x2])
-    x_arr = np.arange(peaks[i], x2, 1)
-    y_arr = (slope_r * x_arr) + intercept_r
-    plt.plot(x_arr, y_arr, color='dimgrey', label = '$y_{:.0f}$ = {:.2f}x+{:.2f}'.format(i+1, slope_r,intercept_r))
+    country_df["New_cases_averaged"] = (
+        country_df["new_cases_smoothed"].rolling(smoothing_window, min_periods=1).mean()
+    )
+    return country_df
 
-plt.title('Regression lines plotted according to (threshold, peaks) for Spain')
-plt.xlabel('Days')
-plt.yticks(np.arange(0, 62000, 4000))
-plt.ylabel('Weekly average of number of cases')
-plt.xticks(np.arange(0, 630, 30))
-plt.grid(linewidth = 0.5)
-plt.legend(fontsize=9)
-plt.show()
+
+def _find_flank_threshold_indices(
+    values: np.ndarray,
+    peak_idx: int,
+    threshold: float,
+    min_left: int,
+    max_right: int,
+) -> tuple[int, int]:
+    """Locate left and right indices around `peak_idx` where `values` drops to `threshold`."""
+    left_idx = min_left
+    for idx in range(peak_idx, min_left - 1, -1):
+        if np.isnan(values[idx]) or values[idx] <= threshold:
+            left_idx = idx
+            break
+
+    right_idx = max_right
+    for idx in range(peak_idx, max_right + 1):
+        if np.isnan(values[idx]) or values[idx] <= threshold:
+            right_idx = idx
+            break
+
+    return left_idx, right_idx
+
+
+def extract_wave_peaks(
+    series: np.ndarray | pd.Series,
+    distance: int = 80,
+    height: float = 4000.0,
+    half_max_fraction: float = 0.5,
+) -> list[WavePeakSummary]:
+    """Detect wave peaks and fit linear regression slopes on both flanks."""
+    values = np.asarray(series, dtype=np.float64)
+    clean_values = np.nan_to_num(values, nan=0.0)
+    peaks, _ = find_peaks(clean_values, distance=distance, height=height)
+
+    summaries: list[WavePeakSummary] = []
+    for i, peak_idx in enumerate(peaks):
+        peak_val = float(clean_values[peak_idx])
+        threshold = half_max_fraction * peak_val
+
+        # Bound flank search by midpoints to neighboring peaks so waves stay separated
+        min_left = 0 if i == 0 else int((peaks[i - 1] + peak_idx) // 2)
+        max_right = len(clean_values) - 1 if i == len(peaks) - 1 else int((peak_idx + peaks[i + 1]) // 2)
+
+        left_idx, right_idx = _find_flank_threshold_indices(
+            clean_values, int(peak_idx), threshold, min_left, max_right
+        )
+
+        # Ensure at least 2 points per flank for linear regression
+        if peak_idx - left_idx < 1:
+            left_idx = max(0, int(peak_idx) - 1)
+        if right_idx - peak_idx < 1:
+            right_idx = min(len(clean_values) - 1, int(peak_idx) + 1)
+
+        x_left = np.arange(left_idx, peak_idx + 1, dtype=np.float64)
+        slope_l, intercept_l, _, _, _ = stats.linregress(x_left, clean_values[left_idx : peak_idx + 1])
+
+        x_right = np.arange(peak_idx, right_idx + 1, dtype=np.float64)
+        slope_r, intercept_r, _, _, _ = stats.linregress(x_right, clean_values[peak_idx : right_idx + 1])
+
+        summaries.append(
+            WavePeakSummary(
+                peak_index=int(peak_idx),
+                peak_value=peak_val,
+                left_index=int(left_idx),
+                right_index=int(right_idx),
+                left_slope=float(slope_l),
+                left_intercept=float(intercept_l),
+                right_slope=float(slope_r),
+                right_intercept=float(intercept_r),
+            )
+        )
+    return summaries
+
+
+def plot_wave_peaks(
+    series: np.ndarray | pd.Series,
+    summaries: list[WavePeakSummary],
+    country: str = "Spain",
+    save_path: Path | str | None = None,
+    show: bool = False,
+) -> plt.Figure:
+    """Plot smoothed daily cases, detected peaks, and half-max flank regression lines."""
+    values = np.asarray(series, dtype=np.float64)
+    fig, ax = plt.subplots(figsize=(12, 5))
+    ax.plot(values, label="7-day smoothed new cases")
+
+    if summaries:
+        peak_x = [s.peak_index for s in summaries]
+        peak_y = [s.peak_value for s in summaries]
+        ax.scatter(peak_x, peak_y, color="g", zorder=5, label="Detected peaks")
+
+        for i, s in enumerate(summaries, start=1):
+            x_l = np.arange(s.left_index, s.peak_index + 1, dtype=np.float64)
+            ax.plot(
+                x_l,
+                s.left_slope * x_l + s.left_intercept,
+                color="dimgrey",
+                linestyle="--",
+                label=f"Peak {i} up: {s.left_slope:.1f}/day",
+            )
+            x_r = np.arange(s.peak_index, s.right_index + 1, dtype=np.float64)
+            ax.plot(
+                x_r,
+                s.right_slope * x_r + s.right_intercept,
+                color="black",
+                linestyle=":",
+                label=f"Peak {i} down: {s.right_slope:.1f}/day",
+            )
+
+    ax.set_title(f"COVID-19 Wave Peaks & Flank Slopes ({country})")
+    ax.set_xlabel("Days")
+    ax.set_ylabel("Weekly average of new cases")
+    ax.grid(linewidth=0.5)
+    ax.legend(fontsize=8, ncol=2)
+    fig.tight_layout()
+
+    if save_path is not None:
+        out = Path(save_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(out, dpi=150)
+
+    if show:
+        plt.show()
+    else:
+        plt.close(fig)
+    return fig
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Extract empirical COVID-19 wave peaks from OWID data.")
+    parser.add_argument("--data", type=Path, default=DEFAULT_OWID_PATH, help="Path to Owid-covid-data.csv")
+    parser.add_argument("--country", type=str, default="Spain", help="Country name in OWID 'location' column")
+    parser.add_argument("--distance", type=int, default=80, help="Minimum days between peaks")
+    parser.add_argument("--height", type=float, default=4000.0, help="Minimum peak height")
+    parser.add_argument("--output-dir", type=Path, default=None, help="Optional directory to save outputs")
+    parser.add_argument("--show", action="store_true", help="Display matplotlib figure interactively")
+    args = parser.parse_args()
+
+    country_df = load_country_series(args.data, country=args.country)
+    summaries = extract_wave_peaks(
+        country_df["New_cases_averaged"], distance=args.distance, height=args.height
+    )
+    print(f"Found {len(summaries)} wave peak(s) for {args.country}:")
+    for idx, s in enumerate(summaries, start=1):
+        print(
+            f"  Peak {idx}: day={s.peak_index}, cases={s.peak_value:.1f}, "
+            f"window=[{s.left_index}, {s.right_index}], "
+            f"up_slope={s.left_slope:.2f}, down_slope={s.right_slope:.2f}"
+        )
+
+    save_fig = args.output_dir / f"empirical_peaks_{args.country.lower().replace(' ', '_')}.png" if args.output_dir else None
+    if args.output_dir is not None:
+        args.output_dir.mkdir(parents=True, exist_ok=True)
+        country_df.to_csv(args.output_dir / f"{args.country.lower().replace(' ', '_')}_filtered.csv", index=False)
+
+    plot_wave_peaks(
+        country_df["New_cases_averaged"],
+        summaries,
+        country=args.country,
+        save_path=save_fig,
+        show=args.show,
+    )
+
+
+if __name__ == "__main__":
+    main()
