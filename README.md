@@ -1,6 +1,6 @@
 # Gray Immunity Epidemiological Model
 
-[![Journal of Biosciences](https://img.shields.io/badge/Journal%20of%20Biosciences-49%3A10%20(2024)-blue)](https://www.ias.ac.in/article/fulltext/jbsc/049/0010)
+[![Journal of Biosciences](https://img.shields.io/badge/Journal%20of%20Biosciences-49%3A10%20(2024)-blue)](https://www.ias.ac.in/article/fulltext/jbsc/049/0010) [![Case Study](https://img.shields.io/badge/Case%20Study-human1sh.github.io-d4953a.svg)](https://human1sh.github.io/projects/gray-immunity-model/)
 [![DOI](https://img.shields.io/badge/DOI-10.1007%2Fs12038--023--00382--y-green)](https://doi.org/10.1007/s12038-023-00382-y)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
